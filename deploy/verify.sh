@@ -21,13 +21,14 @@ docker network create "$network" >/dev/null
 docker run -d --rm --name "$redis" --network "$network" --network-alias redis \
     redis:8-alpine redis-server --save "" --appendonly no --maxmemory 16mb >/dev/null
 if [ -n "$model" ]; then
-    [ "$model" = qwen3.5:0.8b ] || exit 2
+    [ "$model" = qwen3.5:2b ] || exit 2
     model_file="${SHARP_VERIFY_GGUF:-$state/smoke.gguf}"
     if [ -z "${SHARP_VERIFY_GGUF:-}" ]; then
-        url='https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_0.gguf'
+        url='https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/802854bfd388ed92748de119df31327962811548/Qwen3.5-2B-Q4_K_M.gguf'
         if ! curl --fail --location --silent --show-error --connect-timeout 12 --max-time 240 -o "$model_file" "$url"; then
             curl --fail --location --silent --show-error --connect-timeout 12 --max-time 180 --continue-at - -o "$model_file" "$url"
         fi
+        printf '%s  %s\n' aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223 "$model_file" | sha256sum -c -
         chmod 644 "$model_file"
     fi
     docker run -d --rm --name "$inference" --network "$network" --network-alias inference \

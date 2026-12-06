@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ type Handler struct {
 	*handler.BaseHandler
 	dummyHash    string
 	login        middleware.RateLimiter
+	loginPeer    middleware.RateLimiter
 	registration middleware.RateLimiter
 	slots        chan struct{}
 }
@@ -45,6 +47,17 @@ func (h *Handler) RegisterRoutes(public, private *mux.Router) {
 }
 
 func (h *Handler) signIn(w http.ResponseWriter, r *http.Request) {
+	// Limit password hashing across rotating usernames as well as by account.
+	// Do not trust caller-controlled forwarded-IP headers. Behind Caddy this
+	// is a shared proxy-peer budget, which is deliberately conservative.
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		peer = r.RemoteAddr
+	}
+	if !h.loginPeer.Allow(peer, 60, time.Minute) {
+		httpx.HttpResponseError(w, r, http.StatusTooManyRequests, "try_again_later")
+		return
+	}
 	var payload struct {
 		Email    *string `json:"email"`
 		Username string  `json:"username"`

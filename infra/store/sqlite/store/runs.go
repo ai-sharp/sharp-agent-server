@@ -73,7 +73,7 @@ func (s *RunStore) Get_RunsByChat(ctx context.Context, chatID, userID string, of
 
 func (s *RunStore) Get_DispatchQueue(ctx context.Context) ([]models.DispatchRun, error) {
 	query := `
-		SELECT id, workspace_id, status, stop_requested, qwen_context IS NOT NULL
+		SELECT id, workspace_id, status, stop_requested, qwen_context IS NOT NULL, unknown_confirmed
 		FROM runs WHERE ` + activeRuns + ` ORDER BY rowid
 	`
 	rows, err := s.db.QueryContext(ctx, query)
@@ -82,13 +82,13 @@ func (s *RunStore) Get_DispatchQueue(ctx context.Context) ([]models.DispatchRun,
 	}
 	return collectRows(rows, func(row scanner) (models.DispatchRun, error) {
 		var run models.DispatchRun
-		err := row.Scan(&run.ID, &run.Workspace, &run.Status, &run.Stop, &run.Prepared)
+		err := row.Scan(&run.ID, &run.Workspace, &run.Status, &run.Stop, &run.Prepared, &run.ConfirmedUnknown)
 		return run, err
 	})
 }
 
 func (s *RunStore) RecentConversation(ctx context.Context, id string) ([]models.ConversationTurn, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(coalesce(nullif(p.corrected_transcript, ''), p.input), 1, 420), substr(p.output, 1, 520), p.local_reply
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(p.input, 1, 420), substr(p.output, 1, 520), p.local_reply
 		FROM runs r JOIN runs p ON p.chat_id = r.chat_id AND p.user_id = r.user_id AND p.workspace_id = r.workspace_id
 		WHERE r.id = ? AND p.rowid < r.rowid AND p.status = 'completed' AND p.id != r.retry_of
 		ORDER BY p.rowid DESC LIMIT 3`, id)
@@ -135,7 +135,7 @@ func (s *RunStore) Update_RunDispatching(ctx context.Context, id string) (bool, 
 }
 
 func (s *RunStore) Update_RunReceipt(ctx context.Context, id, hermesID string) error {
-	query := `UPDATE runs SET hermes_run_id = ?, status = 'running', updated_at = ?
+	query := `UPDATE runs SET hermes_run_id = ?, status = 'running', unknown_confirmed = 0, updated_at = ?
 		WHERE id = ? AND status IN ('running','unknown')`
 	_, err := s.db.ExecContext(ctx, query, hermesID, time.Now().UnixMilli(), id)
 	return err
@@ -158,16 +158,21 @@ func (s *RunStore) Update_StopRequested(ctx context.Context, tx *sql.Tx, id, use
 }
 
 func (s *RunStore) Update_RunUnknown(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	return s.Update_RunUnknownState(ctx, tx, id, false)
+}
+
+func (s *RunStore) Update_RunUnknownState(ctx context.Context, tx *sql.Tx, id string, confirmed bool) (bool, error) {
 	query := `
-		UPDATE runs SET status = 'unknown', updated_at = ?
-		WHERE id = ? AND status IN ('pending', 'running')
+		UPDATE runs SET status = 'unknown', unknown_confirmed = ?, updated_at = ?
+		WHERE id = ? AND status IN ('pending', 'running', 'unknown')
+		AND (status != 'unknown' OR unknown_confirmed != ?)
 	`
-	result, err := tx.ExecContext(ctx, query, time.Now().UnixMilli(), id)
+	result, err := tx.ExecContext(ctx, query, confirmed, time.Now().UnixMilli(), id, confirmed)
 	return rowsChanged(result, err)
 }
 
 func (s *RunStore) Update_RunTerminal(ctx context.Context, tx *sql.Tx, id, status, output string, usage json.RawMessage) error {
-	query := `UPDATE runs SET status = ?, output = ?, usage = ?, updated_at = ? WHERE id = ?`
+	query := `UPDATE runs SET status = ?, output = ?, usage = ?, unknown_confirmed = 0, updated_at = ? WHERE id = ?`
 	var usageValue any
 	if len(usage) != 0 {
 		usageValue = string(usage)

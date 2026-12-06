@@ -20,6 +20,22 @@ func (s *EventStore) Create_Event(ctx context.Context, runID, kind string, data 
 	return insertEvent(ctx, s.db, runID, kind, data)
 }
 
+// Create_HermesEvent keeps the upstream sequence separate from the public SQLite SSE cursor.
+func (s *EventStore) Create_HermesEvent(ctx context.Context, runID, kind string, data json.RawMessage, seq *int64) error {
+	if seq == nil {
+		return s.Create_Event(ctx, runID, kind, data)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO events (run_id, kind, data, hermes_seq)
+		VALUES (?, ?, json(?), ?) ON CONFLICT DO NOTHING`, runID, kind, string(data), *seq)
+	return err
+}
+
+func (s *EventStore) Get_HermesCursor(ctx context.Context, runID string) (int64, error) {
+	var cursor int64
+	err := s.db.QueryRowContext(ctx, `SELECT coalesce(max(hermes_seq), -1) FROM events WHERE run_id = ?`, runID).Scan(&cursor)
+	return cursor, err
+}
+
 func (s *EventStore) Create_EventTx(ctx context.Context, tx *sql.Tx, runID, kind string, data json.RawMessage) error {
 	return insertEvent(ctx, tx, runID, kind, data)
 }

@@ -17,6 +17,7 @@ type Config struct {
 	Audio        Audio
 	Load         LoadLimits
 	RedisURL     string
+	AttachmentQuotaBytes int64
 }
 
 type LoadLimits struct {
@@ -53,6 +54,11 @@ func Load() (Config, error) {
 	if cfg.Load.HTTPRequests, err = envLimit("SHARP_HTTP_IN_FLIGHT", 48, 512); err != nil {
 		return cfg, err
 	}
+	quota, err := envLimit("SHARP_ATTACHMENT_QUOTA_MIB", 512, 65536)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.AttachmentQuotaBytes = int64(quota) << 20
 	if cfg.RedisURL, err = ReadSecret("SHARP_REDIS_URL"); err != nil {
 		return cfg, err
 	}

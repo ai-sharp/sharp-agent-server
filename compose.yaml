@@ -25,7 +25,9 @@ services:
       SHARP_REDIS_URL: ${SHARP_REDIS_URL:-redis://redis:6379/0}
       SHARP_CONCURRENT_RUNS: ${SHARP_CONCURRENT_RUNS:-2}
       SHARP_QUEUED_RUNS: ${SHARP_QUEUED_RUNS:-128}
+      SHARP_ATTACHMENT_QUOTA_MIB: ${SHARP_ATTACHMENT_QUOTA_MIB:-512}
       SHARP_HTTP_IN_FLIGHT: ${SHARP_HTTP_IN_FLIGHT:-48}
+      SHARP_QWEN_MODEL: ${SHARP_QWEN_MODEL:-qwen3.5:2b}
       SHARP_METADATA_URL: ${SHARP_METADATA_URL-http://inference:8080/v1/chat/completions}
       SHARP_QWEN_PROXY_UPSTREAM: http://inference:8080/v1/chat/completions
     depends_on:
@@ -72,13 +74,13 @@ services:
     image: ghcr.io/ggml-org/llama.cpp:server-b12949@sha256:df64ba4823d816624f4e14e6e79da6d1f876925905a7a4fb72a1ec868d5b5959
     command:
       - --model
-      - /models/Qwen3.5-0.8B-Q4_0.gguf
+      - /models/Qwen3.5-2B-Q4_K_M.gguf
       - --mmproj
-      - /models/mmproj-Qwen3.5-0.8B-Q8_0.gguf
+      - /models/mmproj-Qwen3.5-2B-BF16.gguf
       - --alias
-      - qwen3.5:0.8b
+      - "${SHARP_QWEN_MODEL:-qwen3.5:2b}"
       - --ctx-size
-      - "65536"
+      - "${SHARP_QWEN_CONTEXT_SIZE:-65536}"
       - --parallel
       - "1"
       - --threads
@@ -104,7 +106,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    mem_limit: 2g
+    mem_limit: ${SHARP_QWEN_MEMORY_LIMIT:-4g}
     pids_limit: 64
     cpus: 2
     restart: unless-stopped
@@ -121,7 +123,9 @@ services:
       API_SERVER_HOST: 0.0.0.0
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       HERMES_SKIP_CONFIG_MIGRATION: "1"
+      SHARP_QWEN_MODEL: ${SHARP_QWEN_MODEL:-qwen3.5:2b}
       SHARP_QWEN_URL: http://app:8080/internal/qwen/v1
+      SHARP_QWEN_CONTEXT_SIZE: "${SHARP_QWEN_CONTEXT_SIZE:-65536}"
     depends_on:
       bootstrap:
         condition: service_completed_successfully

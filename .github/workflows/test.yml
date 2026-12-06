@@ -1,0 +1,54 @@
+name: Server tests
+on:
+  push:
+    branches: [main, 'fix/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Select Git object format
+        shell: bash
+        run: |
+          case "${#GITHUB_SHA}" in
+            40) echo "GIT_DEFAULT_HASH=sha1" >> "$GITHUB_ENV" ;;
+            64) echo "GIT_DEFAULT_HASH=sha256" >> "$GITHUB_ENV" ;;
+            *) echo "Unexpected Git object ID length" >&2; exit 1 ;;
+          esac
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Verify checked-out revision
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          actual="$(git rev-parse HEAD)"
+          echo "Checked out: $actual; event: $EXPECTED_SHA"
+          test "$actual" = "$EXPECTED_SHA"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Unit and integration tests
+        run: go test -count=1 ./...
+      - name: Race detector
+        run: go test -race -count=1 ./...
+      - name: Static analysis
+        run: go vet ./...
+      - name: Deployment configuration
+        run: |
+          docker compose config --quiet
+          SHARP_DOMAIN=localhost docker compose -f compose.external.yaml config --quiet
+          python3 -m py_compile deploy/hermes/configure.py deploy/hermes/patch_run_events.py deploy/bootstrap/profiles.py
+          sh -n deploy/bootstrap/model.sh
+          sh -n deploy/verify.sh

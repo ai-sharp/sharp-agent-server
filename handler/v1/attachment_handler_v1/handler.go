@@ -17,6 +17,7 @@ import (
 
 	"sharp-agent-server/handler"
 	"sharp-agent-server/infra/store/sqlite/models"
+	"sharp-agent-server/infra/store/sqlite/store"
 	"sharp-agent-server/middleware"
 	"sharp-agent-server/pkg/httpx"
 )
@@ -76,6 +77,18 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 		httpx.HttpResponseError(w, r, http.StatusRequestEntityTooLarge, "file_size_required_or_too_large")
 		return
 	}
+	quota := h.AttachmentQuotaBytes
+	if quota <= 0 {
+		quota = 512 << 20
+	}
+	if err := h.Store.Files.Check_AttachmentQuota(r.Context(), user.ID, r.ContentLength, quota); err != nil {
+		if errors.Is(err, store.ErrAttachmentQuota) {
+			httpx.HttpResponseError(w, r, http.StatusRequestEntityTooLarge, "attachment_quota_exceeded")
+		} else {
+			h.InternalError(w, r, "upload_quota", err)
+		}
+		return
+	}
 	a := models.Attachment{ID: uuid.NewString(), Name: name}
 	dir := path.Join("sharp-uploads", a.ID)
 	a.Path = path.Join(dir, a.Name)
@@ -101,8 +114,12 @@ func (h *Handler) upload(w http.ResponseWriter, r *http.Request) {
 		httpx.HttpResponseError(w, r, http.StatusBadRequest, "upload_incomplete")
 		return
 	}
-	if err := h.Store.Files.Create_Attachment(r.Context(), user, a); err != nil {
-		h.InternalError(w, r, "upload_record", err)
+	if err := h.Store.Files.Create_AttachmentWithQuota(r.Context(), user, a, quota); err != nil {
+		if errors.Is(err, store.ErrAttachmentQuota) {
+			httpx.HttpResponseError(w, r, http.StatusRequestEntityTooLarge, "attachment_quota_exceeded")
+		} else {
+			h.InternalError(w, r, "upload_record", err)
+		}
 		return
 	}
 	keep = true

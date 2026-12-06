@@ -58,6 +58,7 @@
   "try_again_later": "Too many requests. Try again later.",
   "upload_capacity_exceeded": "Too many uploads are in progress. Try again shortly.",
   "upload_incomplete": "The file upload did not complete.",
+  "attachment_quota_exceeded": "The attachment storage quota has been reached.",
   "wav_required": "Upload audio in WAV format.",
   "windows_action_expired": "The Windows action has expired.",
   "windows_busy": "The Windows desktop is busy.",

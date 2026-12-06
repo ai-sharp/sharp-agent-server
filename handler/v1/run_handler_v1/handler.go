@@ -37,6 +37,7 @@ func (h *Handler) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/runs/{run}/metadata", h.metadata).Methods(http.MethodGet)
 	router.HandleFunc("/runs/{run}/events", h.events).Methods(http.MethodGet, http.MethodHead)
 	router.HandleFunc("/runs/{run}/stop", h.stop).Methods(http.MethodPost)
+	router.HandleFunc("/runs/{run}/resolve-unknown", h.resolveUnknown).Methods(http.MethodPost)
 	router.HandleFunc("/runs/{run}/approval", h.approve).Methods(http.MethodPost)
 	router.HandleFunc("/runs/{run}/clarify", h.clarify).Methods(http.MethodPost)
 	router.HandleFunc("/runs/{run}/steer", h.steer).Methods(http.MethodPost)
@@ -159,6 +160,9 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 		httpx.HttpResponseError(w, r, http.StatusBadRequest, "invalid_run_input")
 		return
 	}
+	if in.VoicePrepared {
+		in.CorrectedTranscript = hermes.VoiceCorrection(in.Input, in.CorrectedTranscript)
+	}
 	if in.LocalProject && !h.SupportsLocalProject(user.Workspace) {
 		httpx.HttpResponseError(w, r, http.StatusBadRequest, "local_project_unavailable")
 		return
@@ -207,17 +211,20 @@ func (h *Handler) runStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var controls json.RawMessage
-	if workspace, found := h.Workspaces.Get(v.Workspace); found && v.Status == "running" && v.HermesID != "" {
+	var resolution *hermes.UnknownResolution
+	if workspace, found := h.Workspaces.Get(v.Workspace); found && (v.Status == "running" || v.Status == "unknown") && v.HermesID != "" {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 		if state, err := workspace.Client.Status(ctx, v.HermesID); err == nil {
 			controls = state.Pending
+			resolution = state.UnknownResolution()
 		}
 	}
 	httpx.HttpResponse(w, http.StatusOK, struct {
 		models.Run
-		Controls json.RawMessage `json:"pending_controls,omitempty"`
-	}{v, controls})
+		Controls   json.RawMessage           `json:"pending_controls,omitempty"`
+		Resolution *hermes.UnknownResolution `json:"unknown_resolution,omitempty"`
+	}{v, controls, resolution})
 }
 
 func (h *Handler) stop(w http.ResponseWriter, r *http.Request) {
@@ -237,6 +244,58 @@ func (h *Handler) stop(w http.ResponseWriter, r *http.Request) {
 		h.InternalError(w, r, "request_stop", err)
 		return
 	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// Resolving an unknown outcome is an explicit acknowledgement of the exact
+// admission, not permission to rerun its potentially non-idempotent tools.
+func (h *Handler) resolveUnknown(w http.ResponseWriter, r *http.Request) {
+	v, ok := h.OwnedRun(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		AdmissionID string `json:"admission_id"`
+		Generation *int `json:"execution_generation"`
+		Confirm bool `json:"confirm"`
+	}
+	if !httpx.HttpParse(w, r, &in) {
+		return
+	}
+	if !in.Confirm || in.Generation == nil || !validControl(in.AdmissionID, *in.Generation) {
+		httpx.HttpResponseError(w, r, http.StatusBadRequest, "invalid_decision")
+		return
+	}
+	workspace, found := h.Workspaces.Get(v.Workspace)
+	if !found || v.Status != "unknown" || v.HermesID == "" {
+		httpx.HttpResponseError(w, r, http.StatusConflict, "run_state_uncertain")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	state, err := workspace.Client.Status(ctx, v.HermesID)
+	if err != nil {
+		httpx.HttpResponseError(w, r, http.StatusBadGateway, "run_state_uncertain")
+		return
+	}
+	resolution := state.UnknownResolution()
+	if resolution == nil || resolution.AdmissionID != in.AdmissionID || resolution.Generation != *in.Generation {
+		httpx.HttpResponseError(w, r, http.StatusConflict, "run_state_uncertain")
+		return
+	}
+	if err := h.Store.Events.Create_Audit(ctx, middleware.CurrentUser(r).ID, "run.unknown_resolution_requested", v.ID); err != nil {
+		h.InternalError(w, r, "record_unknown_resolution", err)
+		return
+	}
+	if err := workspace.Client.ResolveUnknown(ctx, v.HermesID, *resolution); err != nil {
+		status := http.StatusBadGateway
+		if hermes.StatusIs(err, http.StatusConflict) || hermes.StatusIs(err, http.StatusNotFound) {
+			status = http.StatusConflict
+		}
+		httpx.HttpResponseError(w, r, status, "run_state_uncertain")
+		return
+	}
+	// The worker will settle only from the authoritative terminal status.
 	w.WriteHeader(http.StatusAccepted)
 }
 

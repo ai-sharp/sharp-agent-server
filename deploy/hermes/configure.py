@@ -17,12 +17,23 @@ async def windows_tools():
             await session.initialize()
             return [tool.model_dump(mode='json', exclude_none=True) for tool in (await session.list_tools()).tools]
 
+def qwen_context_size():
+    value = os.environ.get("SHARP_QWEN_CONTEXT_SIZE")
+    if value is None:
+        return None
+    if not value.isascii() or not value.isdecimal() or not 8192 <= int(value) <= 65536:
+        raise ValueError("SHARP_QWEN_CONTEXT_SIZE must be an integer from 8192 to 65536")
+    return int(value)
+
+
+context_size = qwen_context_size()
+local_model = os.environ.get("SHARP_QWEN_MODEL", "qwen3.5:2b")
 tools = asyncio.run(windows_tools())
 
 def configure(state):
     path = state / "config.yaml"
     config = yaml.safe_load(path.read_text()) or {} if path.exists() else {}
-    config.setdefault("model", {"provider": "custom", "base_url": "http://inference:8080/v1", "default": "qwen3.5:0.8b", "api_key": "local-inference", "supports_vision": True})
+    config.setdefault("model", {"provider": "custom", "base_url": "http://inference:8080/v1", "default": local_model, "api_key": "local-inference", "supports_vision": True})
     config.setdefault("gateway", {})["multiplex_profiles"] = True
     title = config.setdefault("auxiliary", {}).setdefault("title_generation", {})
     title.update(enabled=False, model_upgrade_enabled=False)
@@ -45,8 +56,11 @@ def configure(state):
     config.setdefault("browser", {}).setdefault("cloud_provider", "local")
     model = config.get("model")
     proxy_url = os.environ.get("SHARP_QWEN_URL")
-    if isinstance(model, dict) and model.get("base_url", "") in ("http://inference:8080/v1", proxy_url) and model.get("default") == "qwen3.5:0.8b":
+    if isinstance(model, dict) and model.get("base_url", "") in ("http://inference:8080/v1", proxy_url) and model.get("default") in ("qwen3.5:0.8b", "qwen3.5:2b", local_model):
+        model["default"] = local_model
         model.setdefault("supports_vision", True)
+        if context_size is not None:
+            model["context_length"] = context_size
         if proxy_url:
             key = next(line.split("=", 1)[1] for line in (state / ".env").read_text().splitlines() if line.startswith("API_SERVER_KEY="))
             model["base_url"] = proxy_url

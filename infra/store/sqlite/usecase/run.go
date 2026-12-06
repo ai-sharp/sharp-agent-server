@@ -110,18 +110,22 @@ func (u *RunUseCase) Stop_Run(ctx context.Context, id, userID string) error {
 }
 
 func (u *RunUseCase) Mark_RunUnknown(ctx context.Context, id, code string) error {
+	return u.Mark_RunUnknownState(ctx, id, code, false)
+}
+
+func (u *RunUseCase) Mark_RunUnknownState(ctx context.Context, id, code string, confirmed bool) error {
 	tx, err := u.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	changed, err := u.store.Runs.Update_RunUnknown(ctx, tx, id)
+	changed, err := u.store.Runs.Update_RunUnknownState(ctx, tx, id, confirmed)
 	if err != nil {
 		return err
 	}
 	if changed {
-		payload, _ := json.Marshal(map[string]string{"status": "unknown", "error": code})
+		payload, _ := json.Marshal(map[string]any{"status": "unknown", "error": code, "resolution_available": confirmed})
 		if err := u.store.Events.Create_EventTx(ctx, tx, id, "run.unknown", payload); err != nil {
 			return err
 		}

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-source='https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d'
+
 
 verified() {
     [ -s "$1" ] && printf '%s  %s\n' "$digest" "$1" | sha256sum -c -s
@@ -10,6 +10,7 @@ verified() {
 download() {
     name="$1"
     digest="$2"
+    url="$3"
     file="/models/$name"
     partial="$file.part"
     if verified "$file"; then
@@ -20,7 +21,7 @@ download() {
     attempt=1
     while ! verified "$partial"; do
         if curl --fail --location --silent --show-error --proto '=https' --connect-timeout 20 --max-time 1800 \
-            --continue-at - --output "$partial" "$source/$name"; then
+            --continue-at - --output "$partial" "$url"; then
             if verified "$partial"; then
                 break
             fi
@@ -42,5 +43,5 @@ download() {
     mv -f "$partial" "$file"
 }
 
-download Qwen3.5-0.8B-Q4_0.gguf 57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf
-download mmproj-Qwen3.5-0.8B-Q8_0.gguf 6c956be1be0cedf25f0c0452c0ec3d084608a5207ffca064f28ced88ace4d84d
+download Qwen3.5-2B-Q4_K_M.gguf aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/802854bfd388ed92748de119df31327962811548/Qwen3.5-2B-Q4_K_M.gguf'
+download mmproj-Qwen3.5-2B-BF16.gguf f17196c0d8fc756bc65be60075bd4a359917eee8a438505639511727c585d3c2 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/5d6d00d4a1799638a6a3e338739833dfe807a03f/mmproj-BF16.gguf'
