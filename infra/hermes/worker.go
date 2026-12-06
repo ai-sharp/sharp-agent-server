@@ -244,29 +244,16 @@ func (s *Worker) followRun(ctx context.Context, v models.Run, client *Client) er
 			return err
 		}
 	}
+	cursor, err := s.store.Events.Get_HermesCursor(ctx, v.ID)
+	if err != nil {
+		return err
+	}
 	streamCtx, stopStream := context.WithCancel(ctx)
 	streamDone := make(chan struct{})
 	var streamUsage json.RawMessage
 	go func() {
 		defer close(streamDone)
-		_ = client.Events(streamCtx, v.HermesID, func(event Event) error {
-			if v.Voice && (event.Type == "reasoning.delta" || event.Type == "reasoning.available") {
-				return nil
-			}
-			switch event.Type {
-			case "run.completed", "run.cancelled", "run.failed", "run.interrupted", "run.incomplete":
-				var terminal struct {
-					Usage json.RawMessage `json:"usage"`
-				}
-				if json.Unmarshal(event.Data, &terminal) == nil {
-					streamUsage = terminal.Usage
-				}
-			case "run.started", "run.queued", "message.delta", "message.interim", "reasoning.delta", "reasoning.available", "tool.started", "tool.completed", "tool.failed",
-				"approval.request", "approval.settled", "approval.resolved", "clarify.request", "clarify.settled", "subagent.start", "subagent.complete":
-				return s.store.Events.Create_Event(streamCtx, v.ID, event.Type, event.Data)
-			}
-			return nil
-		})
+		streamUsage = s.followEvents(streamCtx, v, client, cursor)
 	}()
 	defer func() {
 		stopStream()
@@ -319,6 +306,74 @@ func (s *Worker) followRun(ctx context.Context, v models.Run, client *Client) er
 		case <-poll.C:
 		}
 	}
+}
+
+var errHermesStreamTerminal = errors.New("Hermes stream reached a terminal event")
+
+func (s *Worker) followEvents(ctx context.Context, v models.Run, client *Client, cursor int64) json.RawMessage {
+	var usage json.RawMessage
+	delay := 250 * time.Millisecond
+	for ctx.Err() == nil {
+		previous := cursor
+		unsequenced := false
+		err := client.EventsAfter(ctx, v.HermesID, cursor, func(event Event) error {
+			if event.Seq != nil && *event.Seq <= cursor {
+				return nil
+			}
+			if event.Type == "replay.truncated" {
+				s.log.Warn("Hermes event history truncated; polling run status", "run_id", v.ID)
+				return nil
+			}
+			switch event.Type {
+			case "run.completed", "run.cancelled", "run.failed", "run.interrupted", "run.incomplete":
+				var terminal struct {
+					Usage json.RawMessage `json:"usage"`
+				}
+				if json.Unmarshal(event.Data, &terminal) == nil {
+					usage = terminal.Usage
+				}
+				return errHermesStreamTerminal
+			case "run.started", "run.queued", "message.delta", "message.interim", "reasoning.delta", "reasoning.available", "tool.started", "tool.completed", "tool.failed",
+				"approval.request", "approval.settled", "approval.resolved", "clarify.request", "clarify.settled", "subagent.start", "subagent.complete":
+				if !(v.Voice && (event.Type == "reasoning.delta" || event.Type == "reasoning.available")) {
+					if err := s.store.Events.Create_HermesEvent(ctx, v.ID, event.Type, event.Data, event.Seq); err != nil {
+						return err
+					}
+					if event.Seq == nil {
+						unsequenced = true
+					}
+				}
+			}
+			if event.Seq != nil {
+				cursor = *event.Seq
+			}
+			return nil
+		})
+		if errors.Is(err, errHermesStreamTerminal) || ctx.Err() != nil {
+			break
+		}
+		// Older gateways without event IDs cannot be resumed safely: replay
+		// could duplicate tool notifications. Final state remains pollable.
+		if unsequenced {
+			s.log.Warn("Hermes event stream cannot be resumed without sequence IDs", "run_id", v.ID)
+			break
+		}
+		if err != nil {
+			s.log.Warn("Hermes event stream disconnected", "run_id", v.ID, "error", err.Error())
+		}
+		if cursor > previous {
+			delay = 250 * time.Millisecond
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return usage
+		case <-timer.C:
+		}
+		delay = min(2*delay, 5*time.Second)
+	}
+	return usage
 }
 
 func (s *Worker) settle(ctx context.Context, id string, state Run) error {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func StatusIs(err error, status int) bool {
 	return errors.As(err, &apiErr) && apiErr.Status == status
 }
 
-func (c *Client) request(ctx context.Context, method, path, key string, input any) (*http.Response, error) {
+func (c *Client) request(ctx context.Context, method, path, key string, input any, lastEvent ...int64) (*http.Response, error) {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -70,6 +71,9 @@ func (c *Client) request(ctx context.Context, method, path, key string, input an
 	}
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
+	}
+	if len(lastEvent) > 0 && lastEvent[0] >= 0 {
+		req.Header.Set("Last-Event-ID", strconv.FormatInt(lastEvent[0], 10))
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -269,10 +273,16 @@ func (c *Client) Steer(ctx context.Context, id, text string) error {
 type Event struct {
 	Type string
 	Data json.RawMessage
+	Seq  *int64
 }
 
 func (c *Client) Events(ctx context.Context, id string, emit func(Event) error) error {
-	res, err := c.request(ctx, http.MethodGet, "/v1/runs/"+url.PathEscape(id)+"/events", "", nil)
+	return c.EventsAfter(ctx, id, -1, emit)
+}
+
+// EventsAfter resumes the Hermes stream after the last successfully stored sequence.
+func (c *Client) EventsAfter(ctx context.Context, id string, after int64, emit func(Event) error) error {
+	res, err := c.request(ctx, http.MethodGet, "/v1/runs/"+url.PathEscape(id)+"/events", "", nil, after)
 	if err != nil {
 		return err
 	}
@@ -288,7 +298,10 @@ func readEvents(stream io.Reader, emit func(Event) error) error {
 		line := scanner.Text()
 		switch {
 		case line == "":
-			if len(event.Data) != 0 && json.Valid(event.Data) {
+			if len(event.Data) != 0 && !json.Valid(event.Data) {
+				return errors.New("invalid Hermes event JSON")
+			}
+			if len(event.Data) != 0 {
 				if event.Type == "" || event.Type == "message" {
 					var body struct {
 						Event string `json:"event"`
@@ -303,6 +316,17 @@ func readEvents(stream io.Reader, emit func(Event) error) error {
 				}
 			}
 			event = Event{}
+		case strings.HasPrefix(line, "id:"):
+			value := strings.TrimSpace(line[len("id:"):])
+			if value == "" {
+				event.Seq = nil
+				continue
+			}
+			seq, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || seq < 0 {
+				return errors.New("invalid Hermes event sequence")
+			}
+			event.Seq = &seq
 		case strings.HasPrefix(line, "event:"):
 			event.Type = strings.TrimSpace(line[len("event:"):])
 		case strings.HasPrefix(line, "data:"):
