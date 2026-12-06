@@ -99,7 +99,7 @@ func run(log *slog.Logger) error {
 	server := &httpServer{
 		base: &handler.BaseHandler{
 			Db: db, Store: storage, UseCase: operations, Workspaces: workspaces, Audio: cfg.Audio, CatalogCache: catalogCache,
-			WindowsKeys: windowsKeys, Log: log,
+			WindowsKeys: windowsKeys, Log: log, AttachmentQuotaBytes: cfg.AttachmentQuotaBytes,
 		},
 		worker: hermes.NewWorker(workspaces, storage, operations.Runs, cfg.DatabasePath, log, cfg.Load.ConcurrentRuns),
 		listen: cfg.Listen, maxHTTP: cfg.Load.HTTPRequests,

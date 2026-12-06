@@ -28,7 +28,8 @@ type action struct {
 type job struct {
 	action
 	run     string
-	claimed bool
+	claimed   bool
+	completed bool
 	done    chan json.RawMessage
 	expires time.Time
 }
@@ -176,9 +177,9 @@ func (h *Handler) claim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	item := h.current[run.Workspace]
 	if run.Status != "running" || run.Stop || item == nil || item.run != run.ID {
+		h.mu.Unlock()
 		httpx.HttpResponse(w, 200, struct{}{})
 		return
 	}
@@ -188,14 +189,17 @@ func (h *Handler) claim(w http.ResponseWriter, r *http.Request) {
 		parameter = "project"
 	}
 	if item.claimed || time.Until(item.expires) <= time.Second || r.URL.Query().Get(parameter) != item.ID {
+		h.mu.Unlock()
 		httpx.HttpResponse(w, 200, struct{}{})
 		return
 	}
 	item.claimed = true
+	claimed, lease := item.action, time.Until(item.expires).Milliseconds()
+	h.mu.Unlock()
 	httpx.HttpResponse(w, 200, struct {
 		action
 		Lease int64 `json:"lease_ms"`
-	}{item.action, time.Until(item.expires).Milliseconds()})
+	}{claimed, lease})
 }
 
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +226,7 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
 	defer h.mu.Unlock()
 	item := h.current[run.Workspace]
 	if run.Status != "running" || run.Stop || item == nil || item.run != run.ID ||
-		!item.claimed || item.ID != mux.Vars(r)["action"] {
+		!item.claimed || item.completed || !time.Now().Before(item.expires) || item.ID != mux.Vars(r)["action"] {
 		httpx.HttpResponseError(w, r, 409, "windows_action_expired")
 		return
 	}
@@ -233,6 +237,7 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
 	}
 	select {
 	case item.done <- encoded:
+		item.completed = true
 		w.WriteHeader(204)
 	default:
 		httpx.HttpResponseError(w, r, 409, "windows_action_expired")

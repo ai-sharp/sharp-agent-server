@@ -58,6 +58,7 @@
   "try_again_later": "Слишком много запросов. Повторите попытку позже.",
   "upload_capacity_exceeded": "Выполняется слишком много загрузок. Повторите попытку чуть позже.",
   "upload_incomplete": "Загрузка файла не завершилась.",
+  "attachment_quota_exceeded": "Достигнут лимит хранения вложений.",
   "wav_required": "Загрузите аудиофайл в формате WAV.",
   "windows_action_expired": "Срок выполнения действия Windows истёк.",
   "windows_busy": "Рабочий стол Windows занят.",

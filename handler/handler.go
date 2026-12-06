@@ -30,6 +30,7 @@ type BaseHandler struct {
 	CatalogCache hermes.CatalogCache
 	WindowsKeys  map[string]string
 	Log          *slog.Logger
+	AttachmentQuotaBytes int64
 }
 
 func (h *BaseHandler) SupportsLocalProject(workspace string) bool {
