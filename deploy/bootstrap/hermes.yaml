@@ -1,7 +1,7 @@
 model:
   provider: custom
   base_url: http://inference:8080/v1
-  default: "qwen3.5:0.8b"
+  default: "qwen3.5:2b"
   context_length: 65536
   supports_vision: true
   api_key: local-inference

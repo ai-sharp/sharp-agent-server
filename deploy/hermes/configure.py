@@ -27,12 +27,13 @@ def qwen_context_size():
 
 
 context_size = qwen_context_size()
+local_model = os.environ.get("SHARP_QWEN_MODEL", "qwen3.5:2b")
 tools = asyncio.run(windows_tools())
 
 def configure(state):
     path = state / "config.yaml"
     config = yaml.safe_load(path.read_text()) or {} if path.exists() else {}
-    config.setdefault("model", {"provider": "custom", "base_url": "http://inference:8080/v1", "default": "qwen3.5:0.8b", "api_key": "local-inference", "supports_vision": True})
+    config.setdefault("model", {"provider": "custom", "base_url": "http://inference:8080/v1", "default": local_model, "api_key": "local-inference", "supports_vision": True})
     config.setdefault("gateway", {})["multiplex_profiles"] = True
     title = config.setdefault("auxiliary", {}).setdefault("title_generation", {})
     title.update(enabled=False, model_upgrade_enabled=False)
@@ -55,7 +56,8 @@ def configure(state):
     config.setdefault("browser", {}).setdefault("cloud_provider", "local")
     model = config.get("model")
     proxy_url = os.environ.get("SHARP_QWEN_URL")
-    if isinstance(model, dict) and model.get("base_url", "") in ("http://inference:8080/v1", proxy_url) and model.get("default") == "qwen3.5:0.8b":
+    if isinstance(model, dict) and model.get("base_url", "") in ("http://inference:8080/v1", proxy_url) and model.get("default") in ("qwen3.5:0.8b", "qwen3.5:2b", local_model):
+        model["default"] = local_model
         model.setdefault("supports_vision", True)
         if context_size is not None:
             model["context_length"] = context_size

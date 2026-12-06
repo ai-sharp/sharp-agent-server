@@ -25,7 +25,7 @@ func TestVoiceTextUsesLocalModel(t *testing.T) {
 			Model    string
 			Messages []map[string]string
 		}
-		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.Model != "qwen3.5:0.8b" || len(payload.Messages) != 2 {
+		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.Model != "qwen3.5:2b" || len(payload.Messages) != 2 {
 			t.Error("voice request did not select the local model")
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -126,7 +126,7 @@ func TestLocalMetadataQueue(t *testing.T) {
 	}
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload struct{ Model string }
-		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.Model != "qwen3.5:0.8b" {
+		if json.NewDecoder(r.Body).Decode(&payload) != nil || payload.Model != "qwen3.5:2b" {
 			t.Error("metadata request did not select the local model")
 		}
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"title\":\"Go API review\",\"next_actions\":[\"Review the API routes\",\"Review the API routes\"]}"}}]}`))

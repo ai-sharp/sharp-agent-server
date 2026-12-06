@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 type MetadataWorker struct {
 	db       *sql.DB
 	endpoint string
+	model    string
 	log      *slog.Logger
 	client   http.Client
 	queue    inferenceQueue
@@ -28,7 +30,11 @@ type MetadataWorker struct {
 func NewMetadataWorker(db *sql.DB, endpoint string, log *slog.Logger) *MetadataWorker {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	return &MetadataWorker{db: db, endpoint: endpoint, log: log, client: http.Client{
+	model := strings.TrimSpace(os.Getenv("SHARP_QWEN_MODEL"))
+	if model == "" {
+		model = "qwen3.5:2b"
+	}
+	return &MetadataWorker{db: db, endpoint: endpoint, model: model, log: log, client: http.Client{
 		Transport:     transport,
 		Timeout:       27 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -224,7 +230,7 @@ func (w *MetadataWorker) complete(ctx context.Context, priority inferencePriorit
 		format = json.RawMessage(`{"type":"json_object"}`)
 	}
 	body, _ := json.Marshal(map[string]any{
-		"model": "qwen3.5:0.8b", "max_tokens": maxTokens, "temperature": 0.1,
+		"model": w.model, "max_tokens": maxTokens, "temperature": 0.1,
 		"response_format":      format,
 		"chat_template_kwargs": map[string]bool{"enable_thinking": false},
 		"messages":             []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": input}},
