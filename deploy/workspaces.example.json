@@ -1,0 +1,11 @@
+[
+  {
+    "id": "project-alice",
+    "title": "Project Alice on VPS",
+    "hermes_origin": "http://hermes-alice:8642",
+    "hermes_api_key": "replace-with-the-key-of-this-dedicated-gateway",
+    "registration_code": "",
+    "open_registration": false,
+    "provider_config_root": ""
+  }
+]

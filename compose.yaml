@@ -1,0 +1,252 @@
+services:
+  bootstrap:
+    build: ./deploy/bootstrap
+    command: ["/bin/sh", "-ec", "init.sh && model.sh"]
+    volumes:
+      - app-bootstrap:/state/app
+      - hermes-data:/state/hermes
+      - workspace:/state/workspace
+      - runner-keys:/state/runner
+      - model-data:/models
+      - provider-data:/state/providers
+      - signup-hermes-data:/state/signup-hermes
+      - signup-workspace:/state/signup-workspace
+      - signup-runner-keys:/state/signup-runner
+      - signup-provider-data:/state/signup-providers
+      - tenant-workspaces:/state/tenants
+      - tenant-provider-data:/state/tenant-providers
+
+  app:
+    build: .
+    environment:
+      SHARP_LISTEN: ":8080"
+      SHARP_SQLITE_PATH: /var/lib/sharp-agent/sharp-agent.sqlite
+      SHARP_WORKSPACES_FILE: /run/sharp-bootstrap/workspaces.json
+      SHARP_REDIS_URL: ${SHARP_REDIS_URL:-redis://redis:6379/0}
+      SHARP_CONCURRENT_RUNS: ${SHARP_CONCURRENT_RUNS:-2}
+      SHARP_QUEUED_RUNS: ${SHARP_QUEUED_RUNS:-128}
+      SHARP_HTTP_IN_FLIGHT: ${SHARP_HTTP_IN_FLIGHT:-48}
+      SHARP_METADATA_URL: ${SHARP_METADATA_URL-http://inference:8080/v1/chat/completions}
+      SHARP_QWEN_PROXY_UPSTREAM: http://inference:8080/v1/chat/completions
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      hermes:
+        condition: service_started
+      redis:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${SHARP_PORT:-8080}:8080"
+    volumes:
+      - sharp-data:/var/lib/sharp-agent
+      - app-bootstrap:/run/sharp-bootstrap:ro
+      - workspace:/workspace
+      - provider-data:/run/sharp-providers
+      - signup-workspace:/signup-workspace
+      - signup-provider-data:/run/signup-providers
+      - tenant-provider-data:/run/tenant-providers
+      - tenant-workspaces:/tenants
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/ready"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 90s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+    networks: [frontend, gateway, signup-gateway, model, cache]
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "16mb", "--maxmemory-policy", "allkeys-lru", "--maxclients", "32"]
+    mem_limit: 64m
+    pids_limit: 32
+    restart: unless-stopped
+    networks: [cache]
+
+  inference:
+    image: ghcr.io/ggml-org/llama.cpp:server-b12949@sha256:df64ba4823d816624f4e14e6e79da6d1f876925905a7a4fb72a1ec868d5b5959
+    command:
+      - --model
+      - /models/Qwen3.5-0.8B-Q4_0.gguf
+      - --mmproj
+      - /models/mmproj-Qwen3.5-0.8B-Q8_0.gguf
+      - --alias
+      - qwen3.5:0.8b
+      - --ctx-size
+      - "65536"
+      - --parallel
+      - "1"
+      - --threads
+      - "2"
+      - --threads-batch
+      - "2"
+      - --jinja
+      - --no-ui
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    volumes:
+      - model-data:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 2g
+    pids_limit: 64
+    cpus: 2
+    restart: unless-stopped
+    networks: [model, signup-model]
+
+  hermes:
+    init: true
+    build: ./deploy/hermes
+    command: ["gateway", "run"]
+    environment:
+      SHARP_MULTIUSER: "1"
+      GATEWAY_MULTIPLEX_PROFILES: "true"
+      API_SERVER_ENABLED: "true"
+      API_SERVER_HOST: 0.0.0.0
+      FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
+      HERMES_SKIP_CONFIG_MIGRATION: "1"
+      SHARP_QWEN_URL: http://app:8080/internal/qwen/v1
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      inference:
+        condition: service_healthy
+      runner:
+        condition: service_healthy
+    volumes:
+      - hermes-data:/opt/data
+      - provider-data:/run/sharp-providers:ro
+      - signup-hermes-data:/opt/data/profiles/signup-1
+      - signup-provider-data:/run/signup-providers:ro
+      - tenant-provider-data:/run/tenant-providers:ro
+    tmpfs:
+      # Hermes validates the logical working directory locally; files live on the SSH runner.
+      - /projects:rw,nosuid,nodev,noexec,size=1m,mode=0755
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8642/health', timeout=2)"]
+      interval: 5s
+      timeout: 4s
+      retries: 24
+    mem_limit: 1536m
+    pids_limit: 512
+    restart: unless-stopped
+    shm_size: 256m
+    networks: [gateway, executor, internet]
+
+
+  runner:
+    build: ./deploy/runner
+    environment:
+      SHARP_MULTITENANT: "1"
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    volumes:
+      - workspace:/projects/default
+      - signup-workspace:/projects/signup-1
+      - tenant-workspaces:/projects/users
+      - runner-keys:/var/lib/sharp-sshd:ro
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /run/sshd.pid && kill -0 \"$$(cat /run/sshd.pid)\""]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    read_only: true
+    init: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, SYS_CHROOT, AUDIT_WRITE, KILL]
+    pids_limit: 64
+    mem_limit: 1g
+    cpus: 1.5
+    stop_grace_period: 8s
+    restart: unless-stopped
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+      - /run:rw,nosuid,nodev,mode=0755,size=16m
+      - /home/workspace:rw,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=64m
+    networks: [executor]
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    profiles: [public]
+    environment:
+      SHARP_PUBLIC_HOST: ${SHARP_PUBLIC_HOST:-}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        case "$$SHARP_PUBLIC_HOST" in
+          ''|*[!A-Za-z0-9.-]*) printf '%s\n' 'Set SHARP_PUBLIC_HOST to the public hostname or IPv4 address.' >&2; exit 1 ;;
+        esac
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'curl --noproxy "*" --fail --silent --connect-to "$$SHARP_PUBLIC_HOST:443:127.0.0.1:443" "https://$$SHARP_PUBLIC_HOST/ready" >/dev/null'
+      interval: 5s
+      timeout: 4s
+      retries: 48
+    restart: unless-stopped
+    networks: [frontend]
+
+volumes:
+  tenant-provider-data:
+  tenant-workspaces:
+  provider-data:
+  sharp-data:
+  app-bootstrap:
+  model-data:
+  hermes-data:
+  workspace:
+  runner-keys:
+  signup-hermes-data:
+  signup-workspace:
+  signup-runner-keys:
+  signup-provider-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  frontend:
+  internet:
+  signup-internet:
+  gateway:
+    internal: true
+  model:
+    internal: true
+  executor:
+    internal: true
+  cache:
+    internal: true
+  signup-gateway:
+    internal: true
+  signup-model:
+    internal: true
+  signup-executor:
+    internal: true

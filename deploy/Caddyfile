@@ -1,0 +1,28 @@
+{
+	default_sni {$SHARP_PUBLIC_HOST}
+}
+
+https://{$SHARP_PUBLIC_HOST} {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+	header Strict-Transport-Security "max-age=31536000"
+	respond /internal/* 404
+	@audio path /api/v1/audio/transcriptions
+	request_body @audio {
+		max_size 4194304
+	}
+	@upload path /api/v1/attachments
+	request_body @upload {
+		max_size 20971520
+	}
+	@other not path /api/v1/audio/transcriptions /api/v1/attachments
+	request_body @other {
+		max_size 256KB
+	}
+	reverse_proxy app:8080 {
+		flush_interval -1
+	}
+}

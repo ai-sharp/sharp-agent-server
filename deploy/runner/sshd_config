@@ -1,0 +1,20 @@
+Port 2222
+HostKey /var/lib/sharp-sshd/ssh_host_ed25519_key
+PidFile /run/sshd.pid
+AuthorizedKeysFile /run/sshd/workspace.pub
+AuthenticationMethods publickey
+PasswordAuthentication no
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers workspace
+DisableForwarding yes
+PermitTunnel no
+PermitUserEnvironment no
+PermitUserRC no
+PermitTTY no
+MaxSessions 8
+MaxStartups 4:30:8
+ClientAliveInterval 30
+ClientAliveCountMax 2
+Subsystem sftp internal-sftp

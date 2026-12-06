@@ -1,0 +1,28 @@
+terminal:
+  backend: ssh
+  cwd: /workspace
+  timeout: 180
+  env_passthrough: []
+approvals:
+  mode: manual
+  unattended_mode: deny
+platform_toolsets:
+  api_server:
+    - terminal
+    - file
+
+# Configure named endpoints here and keep their keys in the Hermes .env.
+# Add one or more valid model IDs if the endpoint's catalog isn't discovered.
+# providers:
+#   tooken:
+#     name: Tooken Club
+#     api: https://tooken.club/v1
+#     key_env: TOOKEN_API_KEY
+#   groq:
+#     name: Groq
+#     api: https://api.groq.com/openai/v1
+#     key_env: GROQ_API_KEY
+#   mistral:
+#     name: Mistral AI
+#     api: https://api.mistral.ai/v1
+#     key_env: MISTRAL_API_KEY

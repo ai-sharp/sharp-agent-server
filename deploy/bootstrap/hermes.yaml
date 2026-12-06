@@ -1,0 +1,28 @@
+model:
+  provider: custom
+  base_url: http://inference:8080/v1
+  default: "qwen3.5:0.8b"
+  context_length: 65536
+  supports_vision: true
+  api_key: local-inference
+terminal:
+  backend: ssh
+  cwd: /workspace
+  timeout: 180
+  env_passthrough: []
+approvals:
+  mode: manual
+  unattended_mode: deny
+platform_toolsets:
+  api_server:
+    - terminal
+    - file
+    - web
+    - browser
+    - mcp-windows
+    - delegation
+web:
+  search_backend: ddgs
+  extract_backend: firecrawl
+browser:
+  cloud_provider: local

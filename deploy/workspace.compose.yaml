@@ -1,0 +1,58 @@
+services:
+  hermes:
+    image: nousresearch/hermes-agent:v0.23.6@sha256:0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b
+    command: ["gateway", "run"]
+    environment:
+      API_SERVER_ENABLED: "true"
+      API_SERVER_HOST: 0.0.0.0
+      TERMINAL_CWD: /workspace
+      TERMINAL_SSH_HOST: runner
+      TERMINAL_SSH_PORT: "2222"
+      TERMINAL_SSH_USER: workspace
+      TERMINAL_SSH_KEY: /opt/data/workspace-ssh-key
+    volumes:
+      - ${SHARP_HERMES_STATE:?set a dedicated Hermes data directory}:/opt/data
+    tmpfs:
+      - /workspace:ro,nosuid,nodev,noexec,size=1m,mode=0555
+    networks:
+      hermes:
+        aliases:
+          - ${SHARP_GATEWAY_NAME:?set the unique per-workspace gateway name}
+      executor: {}
+    restart: unless-stopped
+    mem_limit: 2g
+    pids_limit: 192
+
+  runner:
+    build: ./runner
+    read_only: true
+    init: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, SYS_CHROOT, AUDIT_WRITE, KILL]
+    pids_limit: 64
+    mem_limit: 1g
+    cpus: 1.5
+    stop_grace_period: 8s
+    restart: unless-stopped
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=128m
+      - /run:rw,nosuid,nodev,mode=0755,size=16m
+      - /home/workspace:rw,nosuid,nodev,uid=65532,gid=65532,mode=0700,size=64m
+    volumes:
+      - ${SHARP_PROJECT_DIR:?set the dedicated worktree folder}:/workspace
+      - host-key:/var/lib/sharp-sshd
+    secrets: [workspace-pubkey]
+    networks: [executor]
+
+volumes:
+  host-key:
+networks:
+  hermes:
+    external: true
+    name: ${SHARP_HERMES_NETWORK:-sharp-hermes}
+  executor:
+    internal: true
+secrets:
+  workspace-pubkey:
+    file: ${SHARP_WORKSPACE_PUBKEY:?set the dedicated SSH public key file}

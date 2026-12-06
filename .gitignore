@@ -1,0 +1,7 @@
+.env
+.secrets/
+data/
+bin/
+tmp/
+.agentai/
+*.exe

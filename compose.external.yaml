@@ -1,0 +1,66 @@
+services:
+  app:
+    build: .
+    environment:
+      SHARP_LISTEN: ":8080"
+      SHARP_SQLITE_PATH: /var/lib/sharp-agent/sharp-agent.sqlite
+      SHARP_WORKSPACES_FILE: /run/secrets/workspaces
+      SHARP_REDIS_URL: ${SHARP_REDIS_URL:-redis://redis:6379/0}
+      SHARP_CONCURRENT_RUNS: ${SHARP_CONCURRENT_RUNS:-16}
+      SHARP_QUEUED_RUNS: ${SHARP_QUEUED_RUNS:-128}
+      SHARP_HTTP_IN_FLIGHT: ${SHARP_HTTP_IN_FLIGHT:-256}
+      SHARP_METADATA_URL: ${SHARP_METADATA_URL:-}
+    secrets: [workspaces]
+    volumes:
+      - sharp-data:/var/lib/sharp-agent
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 20s
+      timeout: 4s
+      retries: 3
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    pids_limit: 64
+    restart: unless-stopped
+    networks: [frontend, hermes, cache]
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "16mb", "--maxmemory-policy", "allkeys-lru", "--maxclients", "32"]
+    mem_limit: 64m
+    pids_limit: 32
+    restart: unless-stopped
+    networks: [cache]
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    environment:
+      SHARP_PUBLIC_HOST: ${SHARP_DOMAIN:?set the public HTTPS hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+    networks: [frontend]
+
+volumes:
+  sharp-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  frontend:
+  cache:
+    internal: true
+  hermes:
+    external: true
+    name: ${SHARP_HERMES_NETWORK:-sharp-hermes}
+
+secrets:
+  workspaces:
+    file: ./.secrets/workspaces.json
