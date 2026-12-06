@@ -194,8 +194,9 @@ func (s *Worker) prepareRun(ctx context.Context, id string) error {
 	if decision.Edited != nil {
 		edited = *decision.Edited
 	}
-	original, _, _ := strings.Cut(run.Input, attachmentHeader)
-	if !run.Voice || !preservesDictation(original, edited) {
+	if run.Voice {
+		edited = VoiceCorrection(run.Input, edited)
+	} else {
 		edited = ""
 	}
 	if decision.Intent == "social" {

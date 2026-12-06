@@ -106,6 +106,9 @@ func run(log *slog.Logger) error {
 	}
 	endpoint := strings.TrimSpace(os.Getenv("SHARP_METADATA_URL"))
 	proxyEndpoint := strings.TrimSpace(os.Getenv("SHARP_QWEN_PROXY_UPSTREAM"))
+	if endpoint != "" && proxyEndpoint != "" && endpoint != proxyEndpoint {
+		return errors.New("SHARP_METADATA_URL and SHARP_QWEN_PROXY_UPSTREAM must refer to the same local inference endpoint")
+	}
 	if endpoint != "" || proxyEndpoint != "" {
 		upstream := endpoint
 		if upstream == "" {

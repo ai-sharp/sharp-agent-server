@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -95,5 +96,79 @@ func TestSQLiteRunTransactionsAndRestart(t *testing.T) {
 		if err := reopened.QueryRowContext(ctx, query).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("%s = %d, err = %v", query, count, err)
 		}
+	}
+}
+
+func TestAttachmentQuotaIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, ctx, nil)
+	user := f.addUser(t, ctx, "quota-user", "fixture-password", "test")
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			results <- f.store.Files.Create_AttachmentWithQuota(ctx, user,
+				models.Attachment{ID: uuid.NewString(), Name: "small.txt", Bytes: 6}, 10)
+		}()
+	}
+	close(start)
+	accepted, rejected := 0, 0
+	for range 2 {
+		switch err := <-results; {
+		case err == nil:
+			accepted++
+		case errors.Is(err, store.ErrAttachmentQuota):
+			rejected++
+		default:
+			t.Fatal(err)
+		}
+	}
+	if accepted != 1 || rejected != 1 {
+		t.Fatalf("quota race: accepted=%d rejected=%d", accepted, rejected)
+	}
+	if err := f.store.Files.Check_AttachmentQuota(ctx, user.ID, 5, 10); !errors.Is(err, store.ErrAttachmentQuota) {
+		t.Fatalf("quota preflight = %v", err)
+	}
+}
+
+func TestHermesEventCursorAndConfirmedUnknownAreDurable(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, ctx, nil)
+	user := f.addUser(t, ctx, "event-user", "fixture-password", "test")
+	chat, err := f.store.Chats.Create_Chat(ctx, models.Chat{ID: uuid.NewString(), Workspace: user.Workspace, Title: "Cursor"}, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.actions.Runs.Create_Run(ctx, models.Run{ID: uuid.NewString(), ChatID: chat.ID, Input: "original"}, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq := int64(0)
+	for range 2 {
+		if err := f.store.Events.Create_HermesEvent(ctx, run.ID, "message.delta", json.RawMessage(`{"delta":"word"}`), &seq); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if cursor, err := f.store.Events.Get_HermesCursor(ctx, run.ID); err != nil || cursor != 0 {
+		t.Fatalf("cursor=%d err=%v", cursor, err)
+	}
+	var count int
+	if err := f.db.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE run_id = ? AND hermes_seq = 0", run.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("duplicate upstream events: count=%d err=%v", count, err)
+	}
+	if err := f.actions.Runs.Mark_RunUnknownState(ctx, run.ID, "execution_uncertain", true); err != nil {
+		t.Fatal(err)
+	}
+	queue, err := f.store.Runs.Get_DispatchQueue(ctx)
+	if err != nil || len(queue) != 1 || !queue[0].ConfirmedUnknown {
+		t.Fatalf("confirmed unknown was not persisted: %+v %v", queue, err)
+	}
+	if err := f.actions.Runs.Mark_RunUnknown(ctx, run.ID, "hermes_run_missing"); err != nil {
+		t.Fatal(err)
+	}
+	queue, err = f.store.Runs.Get_DispatchQueue(ctx)
+	if err != nil || len(queue) != 1 || queue[0].ConfirmedUnknown {
+		t.Fatalf("missing receipt must reserve the global slot: %+v %v", queue, err)
 	}
 }

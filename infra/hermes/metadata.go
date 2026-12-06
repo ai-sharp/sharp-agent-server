@@ -224,6 +224,18 @@ func constraintAnchors(text string) []string {
 	return anchors
 }
 
+// VoiceCorrection normalizes a client-prepared transcript before it becomes
+// part of an idempotent request. Invalid edits are discarded, not substituted
+// for the original.
+func VoiceCorrection(original, edited string) string {
+	original, _, _ = strings.Cut(original, attachmentHeader)
+	edited = strings.TrimSpace(edited)
+	if edited == original || utf8.RuneCountInString(edited) > 1600 || !preservesDictation(original, edited) {
+		return ""
+	}
+	return edited
+}
+
 func preservesDictation(original, edited string) bool {
 	if !preservesConstraints(original, edited) {
 		return false

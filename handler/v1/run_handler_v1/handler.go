@@ -160,6 +160,9 @@ func (h *Handler) createRun(w http.ResponseWriter, r *http.Request) {
 		httpx.HttpResponseError(w, r, http.StatusBadRequest, "invalid_run_input")
 		return
 	}
+	if in.VoicePrepared {
+		in.CorrectedTranscript = hermes.VoiceCorrection(in.Input, in.CorrectedTranscript)
+	}
 	if in.LocalProject && !h.SupportsLocalProject(user.Workspace) {
 		httpx.HttpResponseError(w, r, http.StatusBadRequest, "local_project_unavailable")
 		return
