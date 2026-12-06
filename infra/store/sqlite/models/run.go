@@ -51,7 +51,8 @@ type DispatchRun struct {
 	Workspace string
 	Status    string
 	Stop      bool
-	Prepared  bool
+	Prepared         bool
+	ConfirmedUnknown bool
 }
 
 type ConversationTurn struct {

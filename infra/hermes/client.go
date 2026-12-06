@@ -200,6 +200,22 @@ type Run struct {
 	Error   string          `json:"error"`
 	Usage   json.RawMessage `json:"usage,omitempty"`
 	Pending json.RawMessage `json:"pending_controls,omitempty"`
+	AdmissionID string `json:"admission_id,omitempty"`
+	ExecutionGeneration *int `json:"execution_generation,omitempty"`
+}
+
+type UnknownResolution struct {
+	AdmissionID string `json:"admission_id"`
+	Generation int `json:"execution_generation"`
+}
+
+// Only the canonical Hermes admission projection proves that execution is paused.
+func (r Run) UnknownResolution() *UnknownResolution {
+	if r.Status != "unknown" || strings.TrimSpace(r.AdmissionID) == "" || len(r.AdmissionID) > 256 ||
+		r.ExecutionGeneration == nil || *r.ExecutionGeneration < 0 {
+		return nil
+	}
+	return &UnknownResolution{AdmissionID: r.AdmissionID, Generation: *r.ExecutionGeneration}
 }
 
 func (r Run) Terminal() bool {
@@ -244,6 +260,10 @@ func (c *Client) Status(ctx context.Context, id string) (Run, error) {
 
 func (c *Client) Stop(ctx context.Context, id string) error {
 	return c.json(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(id)+"/stop", "", nil, nil)
+}
+
+func (c *Client) ResolveUnknown(ctx context.Context, id string, resolution UnknownResolution) error {
+	return c.json(ctx, http.MethodPost, "/v1/runs/"+url.PathEscape(id)+"/resolve-unknown", "", resolution, nil)
 }
 
 type Decision struct {

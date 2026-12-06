@@ -141,9 +141,13 @@ func (s *Worker) dispatch(ctx context.Context, running, preparing map[string]boo
 	for _, v := range queue {
 		if _, found := s.workspaces.Get(v.Workspace); found {
 			active[v.ID] = true
-			// A persisted execution or an unresolved outcome still owns a slot.
+			// A lost transport is not proof of a stopped execution. Only a
+			// canonical, paused Hermes admission frees the global slot;
+			// its own workspace remains reserved until explicit resolution.
 			if v.Status != "pending" || running[v.ID] {
-				occupied++
+				if v.Status != "unknown" || !v.ConfirmedUnknown {
+					occupied++
+				}
 				occupiedWorkspaces[v.Workspace] = true
 			}
 		}
@@ -263,7 +267,7 @@ func (s *Worker) followRun(ctx context.Context, v models.Run, client *Client) er
 	poll.Stop()
 	defer poll.Stop()
 	delay := 2 * time.Second
-	stopSent := false
+	var nextStopAttempt time.Time
 	for {
 		stop, err := s.store.Runs.Get_StopRequested(ctx, v.ID)
 		if err != nil {
@@ -271,10 +275,17 @@ func (s *Worker) followRun(ctx context.Context, v models.Run, client *Client) er
 		}
 		call, cancel := context.WithTimeout(ctx, 5*time.Second)
 		state, err := client.Status(call, v.HermesID)
-		if err == nil && (stop || time.Since(v.UpdatedAt) > 40*time.Minute) && !stopSent && !state.Terminal() && state.Status != "unknown" {
-			stopSent = client.Stop(call, v.HermesID) == nil
-		}
 		cancel()
+		if err == nil && (stop || time.Since(v.UpdatedAt) > 40*time.Minute) &&
+			!time.Now().Before(nextStopAttempt) && !state.Terminal() && state.Status != "unknown" {
+			stopCall, stopCancel := context.WithTimeout(ctx, 5*time.Second)
+			stopErr := client.Stop(stopCall, v.HermesID)
+			stopCancel()
+			nextStopAttempt = time.Now().Add(15 * time.Second)
+			if stopErr != nil {
+				nextStopAttempt = time.Now().Add(2 * time.Second)
+			}
+		}
 		switch {
 		case err == nil && state.Terminal():
 			select {
@@ -290,11 +301,17 @@ func (s *Worker) followRun(ctx context.Context, v models.Run, client *Client) er
 			}
 			return s.settle(ctx, v.ID, state)
 		case err == nil && state.Status == "unknown":
-			return s.runs.Mark_RunUnknown(ctx, v.ID, "execution_uncertain")
+			return s.runs.Mark_RunUnknownState(ctx, v.ID, "execution_uncertain", state.UnknownResolution() != nil)
 		case StatusIs(err, http.StatusNotFound):
 			return s.runs.Mark_RunUnknown(ctx, v.ID, "hermes_run_missing")
 		}
 		if err == nil {
+			if v.Status == "unknown" {
+				if err := s.store.Runs.Update_RunReceipt(ctx, v.ID, v.HermesID); err != nil {
+					return err
+				}
+				v.Status = "running"
+			}
 			delay = 2 * time.Second
 		} else {
 			delay = min(2*delay, 20*time.Second)
