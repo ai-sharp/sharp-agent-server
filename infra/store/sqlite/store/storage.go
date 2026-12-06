@@ -44,10 +44,13 @@ type Storage struct {
 		RecentConversation(context.Context, string) ([]models.ConversationTurn, error)
 		Update_StopRequested(context.Context, *sql.Tx, string, string) (bool, error)
 		Update_RunUnknown(context.Context, *sql.Tx, string) (bool, error)
+		Update_RunUnknownState(context.Context, *sql.Tx, string, bool) (bool, error)
 		Update_RunTerminal(context.Context, *sql.Tx, string, string, string, json.RawMessage) error
 	}
 	Events interface {
 		Create_Event(context.Context, string, string, json.RawMessage) error
+		Create_HermesEvent(context.Context, string, string, json.RawMessage, *int64) error
+		Get_HermesCursor(context.Context, string) (int64, error)
 		Create_EventTx(context.Context, *sql.Tx, string, string, json.RawMessage) error
 		Get_EventsAfter(context.Context, string, int64) ([]models.Event, error)
 		Is_StreamDone(context.Context, string, int64) (bool, error)
@@ -56,6 +59,8 @@ type Storage struct {
 	}
 	Files interface {
 		Create_Attachment(context.Context, models.User, models.Attachment) error
+		Create_AttachmentWithQuota(context.Context, models.User, models.Attachment, int64) error
+		Check_AttachmentQuota(context.Context, string, int64, int64) error
 		Get_AttachmentName(context.Context, string, string) (string, error)
 	}
 	Workspaces interface {
