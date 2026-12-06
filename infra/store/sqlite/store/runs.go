@@ -88,7 +88,7 @@ func (s *RunStore) Get_DispatchQueue(ctx context.Context) ([]models.DispatchRun,
 }
 
 func (s *RunStore) RecentConversation(ctx context.Context, id string) ([]models.ConversationTurn, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT substr(coalesce(nullif(p.corrected_transcript, ''), p.input), 1, 420), substr(p.output, 1, 520), p.local_reply
+	rows, err := s.db.QueryContext(ctx, `SELECT substr(p.input, 1, 420), substr(p.output, 1, 520), p.local_reply
 		FROM runs r JOIN runs p ON p.chat_id = r.chat_id AND p.user_id = r.user_id AND p.workspace_id = r.workspace_id
 		WHERE r.id = ? AND p.rowid < r.rowid AND p.status = 'completed' AND p.id != r.retry_of
 		ORDER BY p.rowid DESC LIMIT 3`, id)

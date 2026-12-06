@@ -18,18 +18,18 @@ const (
 var errInferenceBusy = errors.New("local model queue is full")
 
 type inferenceWaiter struct {
-	ctx     context.Context
-	ready   chan struct{}
-	granted bool
-	order uint64
+	ctx      context.Context
+	ready    chan struct{}
+	granted  bool
+	order    uint64
 	bypasses int
 }
 
 type inferenceQueue struct {
-	mu      sync.Mutex
-	active  bool
+	mu       sync.Mutex
+	active   bool
 	sequence uint64
-	pending [3][]*inferenceWaiter
+	pending  [3][]*inferenceWaiter
 }
 
 func (q *inferenceQueue) acquire(ctx context.Context, priority inferencePriority) (func(), error) {
@@ -65,7 +65,7 @@ func (q *inferenceQueue) acquire(ctx context.Context, priority inferencePriority
 			q.release()
 			return nil, err
 		}
-		return q.release, nil
+		return sync.OnceFunc(q.release), nil
 	case <-ctx.Done():
 		q.mu.Lock()
 		if waiter.granted {

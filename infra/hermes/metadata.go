@@ -184,13 +184,7 @@ func (w *MetadataWorker) VoiceText(ctx context.Context, text string, spoken bool
 		return ""
 	}
 	if spoken {
-		numbers := func(value string) []string {
-			values := dictationNumbers.FindAllString(value, -1)
-			slices.Sort(values)
-			return slices.Compact(values)
-		}
-		if !slices.Equal(numbers(text), numbers(result.Text)) ||
-			(dictationNegation.MatchString(text) && !dictationNegation.MatchString(result.Text)) {
+		if !preservesConstraints(text, result.Text) {
 			return ""
 		}
 	}
@@ -200,9 +194,38 @@ func (w *MetadataWorker) VoiceText(ctx context.Context, text string, spoken bool
 	return result.Text
 }
 
-func preservesDictation(original, edited string) bool {
-	if dictationNegation.MatchString(original) != dictationNegation.MatchString(edited) ||
+// Constraint checks are deliberately conservative. They are not a semantic proof:
+// rejected edits must fall back to the original message or answer.
+func preservesConstraints(original, edited string) bool {
+	if strings.TrimSpace(edited) == "" ||
 		!slices.Equal(dictationNumbers.FindAllString(original, -1), dictationNumbers.FindAllString(edited, -1)) {
+		return false
+	}
+	return slices.Equal(constraintAnchors(original), constraintAnchors(edited))
+}
+
+var constraintWords = regexp.MustCompile(`[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*`)
+
+func constraintAnchors(text string) []string {
+	words := constraintWords.FindAllString(strings.ToLower(text), -1)
+	var anchors []string
+	for i, word := range words {
+		switch {
+		case dictationNegation.MatchString(word):
+			// Preserve the scope of each negation, not merely its presence.
+			end := min(len(words), i+3)
+			anchors = append(anchors, "neg:"+strings.Join(words[i:end], " "))
+		case dictationNumbers.MatchString(word):
+			// Keep numeric values attached to the same neighboring terms.
+			start, end := max(0, i-1), min(len(words), i+2)
+			anchors = append(anchors, "num:"+strings.Join(words[start:end], " "))
+		}
+	}
+	return anchors
+}
+
+func preservesDictation(original, edited string) bool {
+	if !preservesConstraints(original, edited) {
 		return false
 	}
 	words := func(text string) []string {
@@ -229,12 +252,15 @@ func (w *MetadataWorker) complete(ctx context.Context, priority inferencePriorit
 	if len(format) == 0 {
 		format = json.RawMessage(`{"type":"json_object"}`)
 	}
-	body, _ := json.Marshal(map[string]any{
+	payload := map[string]any{
 		"model": w.model, "max_tokens": maxTokens, "temperature": 0.1,
-		"response_format":      format,
-		"chat_template_kwargs": map[string]bool{"enable_thinking": false},
-		"messages":             []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": input}},
-	})
+		"response_format": format,
+		"messages":        []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": input}},
+	}
+	if priority == voicePriority {
+		payload["chat_template_kwargs"] = map[string]bool{"enable_thinking": false}
+	}
+	body, _ := json.Marshal(payload)
 	release, err := w.queue.acquire(ctx, priority)
 	if err != nil {
 		return err
@@ -258,6 +284,9 @@ func (w *MetadataWorker) requestCompletion(ctx context.Context, body []byte) (st
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := w.client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", errors.New("local model request failed")
 	}
 	defer resp.Body.Close()
@@ -266,13 +295,18 @@ func (w *MetadataWorker) requestCompletion(ctx context.Context, body []byte) (st
 	}
 	var reply struct {
 		Choices []struct {
-			Message struct{ Content string }
+			Message      struct{ Content string }
+			FinishReason string `json:"finish_reason"`
 		}
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&reply) != nil || len(reply.Choices) == 0 {
 		return "", errors.New("invalid local model response")
 	}
-	return reply.Choices[0].Message.Content, nil
+	choice := reply.Choices[0]
+	if choice.FinishReason == "length" || choice.FinishReason == "content_filter" || strings.TrimSpace(choice.Message.Content) == "" {
+		return "", errors.New("incomplete local model response")
+	}
+	return choice.Message.Content, nil
 }
 
 func cleanMetadataText(text string, limit int) string {

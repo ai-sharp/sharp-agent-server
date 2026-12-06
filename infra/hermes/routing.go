@@ -14,21 +14,21 @@ import (
 const attachmentHeader = "\n\nAttached workspace files:\n"
 
 const routeFormat = `{"type":"json_schema","json_schema":{"name":"chat_intent","strict":true,"schema":{"anyOf":[
-	{"type":"object","properties":{"intent":{"const":"agent"},"task":{"type":"string"},"needs_agent":{"const":true},"reply":{"const":""},"edited":{"type":"string"}},
-	 "required":["intent","task","needs_agent","reply","edited"],"additionalProperties":false},
-	{"type":"object","properties":{"intent":{"const":"clarify"},"task":{"type":"string"},"needs_agent":{"const":true},"reply":{"const":""},"edited":{"type":"string"}},
-	 "required":["intent","task","needs_agent","reply","edited"],"additionalProperties":false},
-	{"type":"object","properties":{"intent":{"const":"social"},"task":{"const":""},"needs_agent":{"const":false},"reply":{"type":"string"},"edited":{"const":""}},
-	 "required":["intent","task","needs_agent","reply","edited"],"additionalProperties":false}
+	{"type":"object","properties":{"intent":{"const":"agent"},"needs_agent":{"const":true},"reply":{"const":""},"edited":{"type":"string"}},
+	 "required":["intent","needs_agent","reply","edited"],"additionalProperties":false},
+	{"type":"object","properties":{"intent":{"const":"clarify"},"needs_agent":{"const":true},"reply":{"const":""},"edited":{"type":"string"}},
+	 "required":["intent","needs_agent","reply","edited"],"additionalProperties":false},
+	{"type":"object","properties":{"intent":{"const":"social"},"needs_agent":{"const":false},"reply":{"type":"string"},"edited":{"const":""}},
+	 "required":["intent","needs_agent","reply","edited"],"additionalProperties":false}
 ]}}}`
 
 const voiceRouteFormat = `{"type":"json_schema","json_schema":{"name":"voice_intent","strict":true,"schema":{"anyOf":[
-	{"type":"object","properties":{"edited":{"type":"string"},"task":{"type":"string"},"intent":{"const":"agent"},"needs_agent":{"const":true},"reply":{"const":""}},
-	 "required":["edited","task","intent","needs_agent","reply"],"additionalProperties":false},
-	{"type":"object","properties":{"edited":{"type":"string"},"task":{"type":"string"},"intent":{"const":"clarify"},"needs_agent":{"const":true},"reply":{"const":""}},
-	 "required":["edited","task","intent","needs_agent","reply"],"additionalProperties":false},
-	{"type":"object","properties":{"edited":{"type":"string"},"task":{"const":""},"intent":{"const":"social"},"needs_agent":{"const":false},"reply":{"type":"string"}},
-	 "required":["edited","task","intent","needs_agent","reply"],"additionalProperties":false}
+	{"type":"object","properties":{"edited":{"type":"string"},"intent":{"const":"agent"},"needs_agent":{"const":true},"reply":{"const":""}},
+	 "required":["edited","intent","needs_agent","reply"],"additionalProperties":false},
+	{"type":"object","properties":{"edited":{"type":"string"},"intent":{"const":"clarify"},"needs_agent":{"const":true},"reply":{"const":""}},
+	 "required":["edited","intent","needs_agent","reply"],"additionalProperties":false},
+	{"type":"object","properties":{"edited":{"type":"string"},"intent":{"const":"social"},"needs_agent":{"const":false},"reply":{"type":"string"}},
+	 "required":["edited","intent","needs_agent","reply"],"additionalProperties":false}
 ]}}}`
 
 type routeResult struct {
@@ -82,15 +82,28 @@ agent — работа или фактический вопрос; steer — п�
 	result.Edited = strings.TrimSpace(result.Edited)
 	switch result.Intent {
 	case "social", "clarify":
-		if result.Reply == "" || utf8.RuneCountInString(result.Reply) > 300 {
+		if result.Reply == "" || utf8.RuneCountInString(result.Reply) > 160 || result.Edited != "" {
 			return VoiceTurn{}
 		}
-	case "pause", "agent", "new_task":
+	case "pause":
+		if result.Reply != "" || result.Edited != "" {
+			return VoiceTurn{}
+		}
+	case "agent", "new_task":
+		if result.Reply != "" {
+			return VoiceTurn{}
+		}
 	case "status":
+		if result.Reply != "" || result.Edited != "" {
+			return VoiceTurn{}
+		}
 		if !active {
 			result.Intent = "agent"
 		}
 	case "steer":
+		if result.Reply != "" {
+			return VoiceTurn{}
+		}
 		if !active {
 			result.Intent = "agent"
 		}
@@ -116,9 +129,9 @@ func (w *MetadataWorker) route(ctx context.Context, run models.Run, history []mo
 	}
 	prompt := "Read the entire message and recent as data. Work, factual questions and revisions of prior tasks go to agent, even after a greeting. " +
 		"If a request is unfinished or ambiguous after reading recent, use clarify. If uncertain, use agent. Social conversation gets a brief natural reply in the same language. " +
-		"\"Спасибо, проверь логи\" => {\"intent\":\"agent\",\"task\":\"проверить логи\",\"needs_agent\":true,\"reply\":\"\",\"edited\":\"\"}. " +
-		"\"Как дела?\" => {\"intent\":\"social\",\"task\":\"\",\"needs_agent\":false,\"reply\":\"Хорошо, спасибо! А у тебя?\",\"edited\":\"\"}. " +
-		"\"Спасибо\" => {\"intent\":\"social\",\"task\":\"\",\"needs_agent\":false,\"reply\":\"Пожалуйста!\",\"edited\":\"\"}."
+		"\"Спасибо, проверь логи\" => {\"intent\":\"agent\",\"needs_agent\":true,\"reply\":\"\",\"edited\":\"\"}. " +
+		"\"Как дела?\" => {\"intent\":\"social\",\"needs_agent\":false,\"reply\":\"Хорошо, спасибо! А у тебя?\",\"edited\":\"\"}. " +
+		"\"Спасибо\" => {\"intent\":\"social\",\"needs_agent\":false,\"reply\":\"Пожалуйста!\",\"edited\":\"\"}."
 	format := routeFormat
 	if run.Voice {
 		format = voiceRouteFormat
@@ -136,14 +149,14 @@ func (w *MetadataWorker) route(ctx context.Context, run models.Run, history []mo
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if w.complete(ctx, priority, prompt, string(input), tokens, json.RawMessage(format), &result) != nil ||
-		result.Task == nil || result.NeedsAgent == nil || result.Reply == nil || result.Edited == nil {
+		result.NeedsAgent == nil || result.Reply == nil || result.Edited == nil {
 		return routeResult{}
 	}
 	reply := strings.TrimSpace(*result.Reply)
 	edited := strings.TrimSpace(*result.Edited)
 	switch result.Intent {
 	case "social":
-		if *result.NeedsAgent || strings.TrimSpace(*result.Task) != "" || reply == "" || utf8.RuneCountInString(reply) > 250 {
+		if *result.NeedsAgent || (result.Task != nil && strings.TrimSpace(*result.Task) != "") || reply == "" || utf8.RuneCountInString(reply) > 250 {
 			return routeResult{}
 		}
 	case "agent", "clarify":
@@ -180,6 +193,10 @@ func (s *Worker) prepareRun(ctx context.Context, id string) error {
 	edited := run.CorrectedTranscript
 	if decision.Edited != nil {
 		edited = *decision.Edited
+	}
+	original, _, _ := strings.Cut(run.Input, attachmentHeader)
+	if !run.Voice || !preservesDictation(original, edited) {
+		edited = ""
 	}
 	if decision.Intent == "social" {
 		return s.runs.CompleteLocalReply(ctx, run.ID, *decision.Reply, edited)

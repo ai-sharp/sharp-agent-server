@@ -116,3 +116,50 @@ func TestInferenceLeaseReleaseIsIdempotent(t *testing.T) {
 		t.Fatal("duplicate release dropped the active lease")
 	}
 }
+
+func TestQueuedInferenceLeaseReleaseIsIdempotent(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var q inferenceQueue
+	release, err := q.acquire(ctx, voicePriority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := make(chan func(), 1)
+	go func() {
+		next, err := q.acquire(ctx, voicePriority)
+		if err == nil {
+			leases <- next
+		}
+	}()
+	for {
+		q.mu.Lock()
+		n := len(q.pending[voicePriority])
+		q.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("job never reached the queue")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	release()
+	select {
+	case next := <-leases:
+		waiter := &inferenceWaiter{ctx: ctx, ready: make(chan struct{})}
+		q.mu.Lock()
+		q.pending[interactivePriority] = append(q.pending[interactivePriority], waiter)
+		q.mu.Unlock()
+		next()
+		next()
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if !waiter.granted || !q.active {
+			t.Fatal("duplicate queued release dropped the active lease")
+		}
+	case <-ctx.Done():
+		t.Fatal("job never acquired its lease")
+	}
+}
