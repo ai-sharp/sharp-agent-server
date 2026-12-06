@@ -78,7 +78,7 @@ services:
       - --alias
       - qwen3.5:0.8b
       - --ctx-size
-      - "65536"
+      - "${SHARP_QWEN_CONTEXT_SIZE:-65536}"
       - --parallel
       - "1"
       - --threads
@@ -122,6 +122,7 @@ services:
       FIRECRAWL_API_KEY: ${FIRECRAWL_API_KEY:-}
       HERMES_SKIP_CONFIG_MIGRATION: "1"
       SHARP_QWEN_URL: http://app:8080/internal/qwen/v1
+      SHARP_QWEN_CONTEXT_SIZE: "${SHARP_QWEN_CONTEXT_SIZE:-65536}"
     depends_on:
       bootstrap:
         condition: service_completed_successfully

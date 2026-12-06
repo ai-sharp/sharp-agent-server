@@ -17,6 +17,16 @@ async def windows_tools():
             await session.initialize()
             return [tool.model_dump(mode='json', exclude_none=True) for tool in (await session.list_tools()).tools]
 
+def qwen_context_size():
+    value = os.environ.get("SHARP_QWEN_CONTEXT_SIZE")
+    if value is None:
+        return None
+    if not value.isascii() or not value.isdecimal() or not 8192 <= int(value) <= 65536:
+        raise ValueError("SHARP_QWEN_CONTEXT_SIZE must be an integer from 8192 to 65536")
+    return int(value)
+
+
+context_size = qwen_context_size()
 tools = asyncio.run(windows_tools())
 
 def configure(state):
@@ -47,6 +57,8 @@ def configure(state):
     proxy_url = os.environ.get("SHARP_QWEN_URL")
     if isinstance(model, dict) and model.get("base_url", "") in ("http://inference:8080/v1", proxy_url) and model.get("default") == "qwen3.5:0.8b":
         model.setdefault("supports_vision", True)
+        if context_size is not None:
+            model["context_length"] = context_size
         if proxy_url:
             key = next(line.split("=", 1)[1] for line in (state / ".env").read_text().splitlines() if line.startswith("API_SERVER_KEY="))
             model["base_url"] = proxy_url
