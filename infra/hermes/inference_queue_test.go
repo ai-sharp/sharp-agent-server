@@ -68,3 +68,51 @@ func TestInferenceQueuePrioritizesVoice(t *testing.T) {
 		}
 	}
 }
+
+func TestInferenceQueueAgingPreventsStarvation(t *testing.T) {
+	var q inferenceQueue
+	q.active = true
+	job := func() *inferenceWaiter {
+		q.sequence++
+		return &inferenceWaiter{ctx: context.Background(), ready: make(chan struct{}), order: q.sequence}
+	}
+	background := job()
+	q.pending[metadataPriority] = append(q.pending[metadataPriority], background)
+	for i := 0; i < maxInferenceBypasses; i++ {
+		voice := job()
+		q.pending[voicePriority] = append(q.pending[voicePriority], voice)
+		q.advance()
+		if !voice.granted || background.granted {
+			t.Fatalf("voice should retain priority at grant %d", i)
+		}
+	}
+	voice := job()
+	q.pending[voicePriority] = append(q.pending[voicePriority], voice)
+	q.advance()
+	if !background.granted || voice.granted {
+		t.Fatal("aged background job did not receive its turn")
+	}
+	q.advance()
+	if !voice.granted {
+		t.Fatal("voice did not resume after background")
+	}
+}
+
+func TestInferenceLeaseReleaseIsIdempotent(t *testing.T) {
+	var q inferenceQueue
+	release, err := q.acquire(context.Background(), voicePriority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiter := &inferenceWaiter{ctx: context.Background(), ready: make(chan struct{})}
+	q.mu.Lock()
+	q.pending[voicePriority] = append(q.pending[voicePriority], waiter)
+	q.mu.Unlock()
+	release()
+	release()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !waiter.granted || !q.active {
+		t.Fatal("duplicate release dropped the active lease")
+	}
+}

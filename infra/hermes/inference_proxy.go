@@ -9,6 +9,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -37,6 +38,7 @@ func (w *MetadataWorker) InferenceProxy(keys map[string]string) (http.Handler, e
 		},
 	}
 	upstream := http.StripPrefix("/internal/qwen", proxy)
+	var workspaceRequests sync.Map
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		workspace, authenticated := tokens[r.Header.Get("Authorization")]
 		if !authenticated {
@@ -44,21 +46,25 @@ func (w *MetadataWorker) InferenceProxy(keys map[string]string) (http.Handler, e
 			return
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/internal/qwen/v1/models" {
-			upstream.ServeHTTP(rw, r)
+			call, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			upstream.ServeHTTP(rw, r.WithContext(call))
 			return
 		}
 		if r.Method != http.MethodPost || r.URL.Path != "/internal/qwen/v1/chat/completions" {
 			http.NotFound(rw, r)
 			return
 		}
-		priority := interactivePriority
-		var voice bool
-		if w.db.QueryRowContext(r.Context(), `SELECT EXISTS (SELECT 1 FROM runs
-			WHERE workspace_id = ? AND status = 'running' AND voice = 1)`, workspace).Scan(&voice) == nil && voice {
-			priority = voicePriority
+		// Primary-model calls are not short voice-helper jobs. Keep one
+		// admitted proxy request per workspace, including queued requests.
+		if _, loaded := workspaceRequests.LoadOrStore(workspace, struct{}{}); loaded {
+			rw.Header().Set("Retry-After", "2")
+			http.Error(rw, "local model is busy", http.StatusServiceUnavailable)
+			return
 		}
+		defer workspaceRequests.Delete(workspace)
 		wait, cancel := context.WithTimeout(r.Context(), 20*time.Second)
-		release, err := w.queue.acquire(wait, priority)
+		release, err := w.queue.acquire(wait, interactivePriority)
 		cancel()
 		if err != nil {
 			if r.Context().Err() == nil {
@@ -68,7 +74,9 @@ func (w *MetadataWorker) InferenceProxy(keys map[string]string) (http.Handler, e
 			return
 		}
 		defer release()
-		_ = http.NewResponseController(rw).SetWriteDeadline(time.Now().Add(5 * time.Minute))
-		upstream.ServeHTTP(rw, r)
+		call, stop := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer stop()
+		_ = http.NewResponseController(rw).SetWriteDeadline(time.Now().Add(2 * time.Minute))
+		upstream.ServeHTTP(rw, r.WithContext(call))
 	}), nil
 }
